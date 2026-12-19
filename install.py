@@ -53,7 +53,7 @@ def main():
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Name=Sani\n"
-        "Comment=Dịch sang tiếng Nhật, Anh, Trung, Việt\n"
+        "Comment=Dịch sang tiếng Nhật, Anh, Trung, Hàn, Việt\n"
         f"Exec={launcher}\n"
         "Icon=accessories-dictionary\n"
         "Terminal=false\n"

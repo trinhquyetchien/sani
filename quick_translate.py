@@ -31,15 +31,111 @@ from pinyin import pinyin_line
 
 
 LANGUAGES = (
-    ("ja", "Tiếng Nhật"),
-    ("en", "Tiếng Anh"),
-    ("zh-CN", "Tiếng Trung"),
-    ("vi", "Tiếng Việt"),
+    ("ja", "Japanese"),
+    ("en", "English"),
+    ("zh-CN", "Simplified Chinese"),
+    ("ko", "Korean"),
+    ("vi", "Vietnamese"),
 )
-LANGUAGE_MARKS = {"ja": "日", "en": "EN", "zh-CN": "中", "vi": "VI"}
+LANGUAGE_MARKS = {"ja": "日", "en": "EN", "zh-CN": "中", "ko": "한", "vi": "VI"}
+PROMPT_LANGUAGE_NAMES = {
+    "ja": "Japanese (日本語)",
+    "en": "English",
+    "zh-CN": "Simplified Chinese (简体中文)",
+    "ko": "Korean (한국어)",
+    "vi": "Vietnamese (Tiếng Việt)",
+}
 TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
-DEBOUNCE_MS = 650
+GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+DEFAULT_OLLAMA_MODEL = "gemma3:latest"
+DEFAULT_OLLAMA_KEEP_ALIVE = "5m"
+DEFAULT_PROVIDER = "ollama"
+CONFIG_PATH = Path.home() / ".config" / "sani" / "config.json"
 ASSETS = Path(__file__).resolve().parent / "assets"
+
+
+class RateLimitError(RuntimeError):
+    """Raised when Google Translate throttles the request with HTTP 429."""
+
+
+def load_config() -> dict:
+    """Read user settings from ~/.config/sani/config.json, defaulting to empty."""
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(data: dict) -> None:
+    """Persist user settings with owner-only permissions for the API key."""
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        os.chmod(CONFIG_PATH, 0o600)
+    except OSError:
+        pass
+
+
+def get_gemini_config() -> tuple[str, str]:
+    """Return (api_key, model) from config file, falling back to GEMINI_API_KEY env."""
+    config = load_config()
+    api_key = (config.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
+    model = (config.get("gemini_model") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    if model in ("gemini-2.5-flash", "gemini-2.5-flash-lite") or model.startswith("gemma"):
+        model = DEFAULT_GEMINI_MODEL
+    return api_key, model
+
+
+def get_provider() -> str:
+    provider = (load_config().get("provider") or DEFAULT_PROVIDER).strip().lower()
+    return provider if provider in ("ollama", "google") else DEFAULT_PROVIDER
+
+
+def get_ollama_config() -> tuple[str, str]:
+    config = load_config()
+    url = (config.get("ollama_url") or DEFAULT_OLLAMA_URL).strip().rstrip("/") or DEFAULT_OLLAMA_URL
+    model = (config.get("ollama_model") or DEFAULT_OLLAMA_MODEL).strip() or DEFAULT_OLLAMA_MODEL
+    return url, model
+
+
+def list_ollama_models(base_url: str = DEFAULT_OLLAMA_URL) -> list[str]:
+    """Return model names available from the configured Ollama server."""
+    request = urllib.request.Request(
+        f"{base_url.rstrip('/')}/api/tags",
+        headers={"Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"Ollama model scan failed ({error.code})") from error
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise RuntimeError("Could not connect to Ollama to scan models") from error
+    except (ValueError, TypeError) as error:
+        raise RuntimeError("Invalid Ollama model list response") from error
+
+    try:
+        entries = payload["models"]
+        if not isinstance(entries, list):
+            raise TypeError("Expected a model list")
+        models = sorted(
+            {
+                entry["name"]
+                for entry in entries
+                if isinstance(entry, dict)
+                and isinstance(entry.get("name"), str)
+                and entry["name"].strip()
+                and not entry.get("remote_model")
+                and isinstance(entry.get("size"), int)
+                and entry["size"] > 0
+            }
+        )
+    except (KeyError, TypeError) as error:
+        raise RuntimeError("Invalid Ollama model list response") from error
+    return models
 
 
 def launcher_position(screen_geometry: str, window_geometry: str) -> tuple[int, int]:
@@ -71,20 +167,139 @@ def translate(text: str, language: str) -> str:
             payload = json.load(response)
     except urllib.error.HTTPError as error:
         if error.code == 429:
-            raise RuntimeError("Dịch vụ đang giới hạn lượt dịch") from error
-        raise RuntimeError(f"Lỗi dịch vụ ({error.code})") from error
+            raise RateLimitError("Translation service rate limited this request") from error
+        raise RuntimeError(f"Translation service error ({error.code})") from error
     except (urllib.error.URLError, TimeoutError) as error:
-        raise RuntimeError("Không kết nối được dịch vụ dịch") from error
+        raise RuntimeError("Could not connect to the translation service") from error
     except (ValueError, TypeError) as error:
-        raise RuntimeError("Phản hồi dịch không hợp lệ") from error
+        raise RuntimeError("Invalid translation service response") from error
 
     try:
         result = "".join(part[0] or "" for part in payload[0] if part)
     except (IndexError, KeyError, TypeError) as error:
-        raise RuntimeError("Phản hồi dịch không hợp lệ") from error
+        raise RuntimeError("Invalid translation service response") from error
     if not result.strip():
-        raise RuntimeError("Không có bản dịch")
+        raise RuntimeError("No translation returned")
     return result
+
+
+def translate_with_gemini(text: str, api_key: str, model: str = DEFAULT_GEMINI_MODEL) -> dict[str, str]:
+    """Translate text into all configured languages using a single Gemini request."""
+    targets = ", ".join(f'"{code}" ({name})' for code, name in LANGUAGES)
+    prompt = (
+        f"Translate the following text into these languages: {targets}. "
+        "Return ONLY a valid JSON object mapping each language code to its natural translation, "
+        "with no extra commentary or markdown.\n\n"
+        f"Text:\n{text}"
+    )
+    body = json.dumps(
+        {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+        }
+    ).encode("utf-8")
+    url = GEMINI_API_URL.format(model=urllib.parse.quote(model, safe="-_."))
+    request = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 429:
+            raise RuntimeError("Gemini API rate limited this request") from error
+        if error.code in (400, 401, 403):
+            raise RuntimeError(f"Gemini API key error ({error.code})") from error
+        raise RuntimeError(f"Gemini API error ({error.code})") from error
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise RuntimeError("Could not connect to Gemini API") from error
+    except (ValueError, TypeError) as error:
+        raise RuntimeError("Invalid Gemini response") from error
+
+    try:
+        raw = payload["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("Expected JSON object")
+    except (KeyError, IndexError, TypeError, ValueError) as error:
+        raise RuntimeError("Invalid Gemini response") from error
+
+    translations = {}
+    for code, _name in LANGUAGES:
+        value = parsed.get(code)
+        if isinstance(value, str) and value.strip():
+            translations[code] = value.strip()
+    if not translations:
+        raise RuntimeError("Gemini returned no translations")
+    return translations
+
+
+def translate_with_ollama(
+    text: str,
+    base_url: str = DEFAULT_OLLAMA_URL,
+    model: str = DEFAULT_OLLAMA_MODEL,
+    keep_alive: str = DEFAULT_OLLAMA_KEEP_ALIVE,
+) -> dict[str, str]:
+    """Translate text into each configured language via a local Ollama server."""
+    url = f"{base_url.rstrip('/')}/api/chat"
+    translations = {}
+    errors = []
+    for code, name in LANGUAGES:
+        target = PROMPT_LANGUAGE_NAMES[code]
+        prompt = (
+            "You are a professional translator. Detect the source language automatically; do not "
+            "assume the input is English. Translate the entire input into "
+            f"{target}. Do not explain or summarize. Return only a JSON object with one string "
+            "property named \"translation\".\n\n"
+            f"Text:\n{text}"
+        )
+        body = json.dumps(
+            {
+                "model": model,
+                "stream": False,
+                "format": "json",
+                "keep_alive": keep_alive,
+                "options": {"temperature": 0.1},
+                "messages": [{"role": "user", "content": prompt}],
+            }
+        ).encode("utf-8")
+        request = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=90) as response:
+                payload = json.load(response)
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                raise RuntimeError(f"Ollama model not found: {model}") from error
+            raise RuntimeError(f"Ollama error ({error.code})") from error
+        except (urllib.error.URLError, TimeoutError) as error:
+            raise RuntimeError(
+                "Could not connect to Ollama (check that the service is running)"
+            ) from error
+        except (ValueError, TypeError) as error:
+            raise RuntimeError("Invalid Ollama response") from error
+
+        try:
+            raw = payload["message"]["content"]
+            parsed = json.loads(raw)
+            value = parsed["translation"]
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("Empty translation")
+        except (KeyError, TypeError, ValueError) as error:
+            errors.append(f"{name}: invalid or empty translation")
+            continue
+        translations[code] = value.strip()
+
+    if errors:
+        raise RuntimeError("Ollama translation failed for " + "; ".join(errors))
+    return translations
 
 
 class WrapLayout(Gtk.LayoutManager):
@@ -142,7 +357,7 @@ class WrapLayout(Gtk.LayoutManager):
             return min_w, nat_w, -1, -1
 
         effective_width = for_size
-        if widget.get_width() > 0 and (effective_width <= 0 or effective_width < widget.get_width()):
+        if effective_width <= 0 and widget.get_width() > 0:
             effective_width = widget.get_width()
         rows = self._layout_rows(widget, effective_width)
         total_h = sum(h for _, h in rows)
@@ -198,7 +413,9 @@ class TranslateApp(Gtk.Application):
         self.translations = {}
         self.japanese_ruby = None
         self.chinese_pinyin = None
-        self.timer_id = 0
+        self.settings_window = None
+        self.gemini_fallback_requests = set()
+        self.google_failed_codes = {}
         self.request_id = 0
 
     def do_startup(self):
@@ -233,6 +450,7 @@ class TranslateApp(Gtk.Application):
         """Create the launcher surface and four independently updated rows."""
         self.window = Gtk.ApplicationWindow(application=self)
         self.window.set_title("Sani")
+        self.window.add_css_class("qt-main-window")
         self.window.set_default_size(800, 82)
         self.window.set_resizable(True)
         self.window.set_decorated(False)
@@ -240,7 +458,7 @@ class TranslateApp(Gtk.Application):
 
         css = Gtk.CssProvider()
         css.load_from_data(b"""
-            window { background: transparent; }
+            .qt-main-window { background: transparent; }
             .qt-root {
                 padding: 0 8px 8px;
                 background: transparent;
@@ -317,6 +535,55 @@ class TranslateApp(Gtk.Application):
             .qt-copy:disabled { opacity: 0.35; }
             .qt-footer { padding: 8px 4px 0; }
             .qt-hint { color: #cbbcab; font-size: 11px; }
+            .qt-settings {
+                padding: 16px;
+                background: rgba(54, 40, 32, 0.96);
+                border: 1px solid #8c725f;
+                border-radius: 18px;
+                color: #f5efe9;
+            }
+            .qt-settings-title { color: #f5efe9; font-size: 20px; font-weight: 700; }
+            .qt-settings-desc { color: #cbbcab; font-size: 12px; line-height: 1.4; }
+            .qt-settings-section {
+                padding: 11px 12px;
+                background: rgba(74, 56, 45, 0.62);
+                border: 1px solid #6f5747;
+                border-radius: 12px;
+            }
+            .qt-settings-section-title {
+                color: #cbbcab;
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 0.8px;
+            }
+            .qt-settings-label { color: #e8ddd2; font-size: 12px; font-weight: 600; }
+            .qt-settings-input {
+                background: #3d2e25;
+                color: #f5efe9;
+                border: 1px solid #8c725f;
+                border-radius: 9px;
+                padding: 8px 11px;
+            }
+            .qt-settings-input:focus {
+                border-color: #c49a7b;
+                box-shadow: 0 0 0 2px rgba(196, 154, 123, 0.18);
+            }
+            .qt-btn {
+                background: #4a382d;
+                color: #e8ddd2;
+                border: 1px solid #8c725f;
+                border-radius: 9px;
+                padding: 8px 16px;
+                font-weight: 600;
+            }
+            .qt-btn:hover { background: #5a4436; }
+            .qt-btn-primary {
+                background: #8c6a52;
+                color: #fff9f2;
+                border: 1px solid #b59277;
+                font-weight: 700;
+            }
+            .qt-btn-primary:hover { background: #a17b60; }
         """)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -346,7 +613,7 @@ class TranslateApp(Gtk.Application):
         input_scroll = Gtk.ScrolledWindow()
         input_scroll.add_css_class("qt-input-scroll")
         input_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        input_scroll.set_max_content_height(140)
+        input_scroll.set_max_content_height(300)
         input_scroll.set_propagate_natural_height(True)
         input_overlay.set_child(input_scroll)
         self.entry = Gtk.TextView()
@@ -355,6 +622,10 @@ class TranslateApp(Gtk.Application):
         self.entry.set_valign(Gtk.Align.CENTER)
         self.entry.add_css_class("qt-entry")
         self.entry.get_buffer().connect("changed", self._on_text_changed)
+        entry_keys = Gtk.EventControllerKey()
+        entry_keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        entry_keys.connect("key-pressed", self._on_entry_key_pressed)
+        self.entry.add_controller(entry_keys)
         input_scroll.set_child(self.entry)
         self.placeholder = Gtk.Label(label="Type to translate...", xalign=0)
         self.placeholder.add_css_class("qt-placeholder")
@@ -405,7 +676,7 @@ class TranslateApp(Gtk.Application):
             copy = Gtk.Button()
             copy.set_child(Gtk.Image.new_from_file(str(ASSETS / "copy.svg")))
             copy.add_css_class("qt-copy")
-            copy.set_tooltip_text(f"Sao chép bản dịch {name}")
+            copy.set_tooltip_text(f"Copy {name} translation")
             copy.set_sensitive(False)
             copy.connect("clicked", self._copy_result, code)
             header.append(copy)
@@ -418,6 +689,7 @@ class TranslateApp(Gtk.Application):
                 # Gtk.FlowBox's uniform grid column widths.
                 self.japanese_ruby = RubyWrapBox(spacing_x=0, spacing_y=4)
                 self.japanese_ruby.add_css_class("qt-ruby")
+                self.japanese_ruby.set_hexpand(True)
                 self.japanese_ruby.set_halign(Gtk.Align.FILL)
                 self.japanese_ruby.set_valign(Gtk.Align.START)
                 self.japanese_ruby.set_visible(False)
@@ -437,7 +709,10 @@ class TranslateApp(Gtk.Application):
         footer.set_visible(False)
         self.footer = footer
         root.append(footer)
-        hint = Gtk.Label(label="ESC ẩn cửa sổ   ·   CTRL+Q thoát", xalign=0)
+        hint = Gtk.Label(
+            label="ENTER translate   ·   SHIFT+ENTER new line   ·   CTRL+, settings   ·   ESC hide   ·   CTRL+Q quit",
+            xalign=0,
+        )
         hint.add_css_class("qt-hint")
         hint.set_hexpand(True)
         footer_box.append(hint)
@@ -450,7 +725,21 @@ class TranslateApp(Gtk.Application):
         self.window.hide()
         return True
 
+    def _on_entry_key_pressed(self, _controller, keyval, _keycode, state):
+        if keyval == Gdk.KEY_comma and state & Gdk.ModifierType.CONTROL_MASK:
+            self._open_settings()
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if state & Gdk.ModifierType.SHIFT_MASK:
+                return False
+            self._submit_translation()
+            return True
+        return False
+
     def _on_key_pressed(self, _controller, keyval, _keycode, state):
+        if keyval == Gdk.KEY_comma and state & Gdk.ModifierType.CONTROL_MASK:
+            self._open_settings()
+            return True
         if keyval == Gdk.KEY_Escape:
             self.window.hide()
             return True
@@ -461,6 +750,213 @@ class TranslateApp(Gtk.Application):
             self.quit()
             return True
         return False
+
+    def _open_settings(self):
+        """Open provider and model settings."""
+        if self.settings_window is not None:
+            self.settings_window.present()
+            return
+        win = Gtk.Window(transient_for=self.window, modal=True, title="Sani Settings")
+        win.set_default_size(540, -1)
+        win.set_resizable(False)
+        self.settings_window = win
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
+        box.add_css_class("qt-settings")
+        win.set_child(box)
+        content = box
+
+        title = Gtk.Label(label="Sani Settings", xalign=0)
+        title.add_css_class("qt-settings-title")
+        content.append(title)
+
+        desc = Gtk.Label(
+            label="Choose local Ollama or Google Translate. Gemini is only used as a fallback "
+                  "when Google Translate is rate-limited.",
+            xalign=0,
+            wrap=True,
+        )
+        desc.add_css_class("qt-settings-desc")
+        content.append(desc)
+
+        def append_setting_field(section, label_text, field):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            label = Gtk.Label(label=label_text, xalign=0)
+            label.add_css_class("qt-settings-label")
+            label.set_size_request(105, -1)
+            field.set_hexpand(True)
+            row.append(label)
+            row.append(field)
+            section.append(row)
+
+        provider = get_provider()
+        ollama_url, ollama_model = get_ollama_config()
+        api_key, gemini_model = get_gemini_config()
+
+        provider_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        provider_section.add_css_class("qt-settings-section")
+        content.append(provider_section)
+        provider_heading = Gtk.Label(label="TRANSLATION PROVIDER", xalign=0)
+        provider_heading.add_css_class("qt-settings-section-title")
+        provider_section.append(provider_heading)
+        provider_combo = Gtk.DropDown.new_from_strings(["Ollama (local)", "Google Translate"])
+        provider_combo.add_css_class("qt-settings-input")
+        provider_combo.set_selected(0 if provider == "ollama" else 1)
+        append_setting_field(provider_section, "Provider", provider_combo)
+
+        ollama_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        ollama_section.add_css_class("qt-settings-section")
+        content.append(ollama_section)
+        ollama_heading = Gtk.Label(label="LOCAL OLLAMA", xalign=0)
+        ollama_heading.add_css_class("qt-settings-section-title")
+        ollama_section.append(ollama_heading)
+        ollama_desc = Gtk.Label(
+            label="Local translation. Ollama must be running; choose an installed model below.",
+            xalign=0,
+            wrap=True,
+        )
+        ollama_desc.add_css_class("qt-settings-desc")
+        ollama_section.append(ollama_desc)
+        ollama_url_entry = Gtk.Entry()
+        ollama_url_entry.add_css_class("qt-settings-input")
+        ollama_url_entry.set_text(ollama_url)
+        ollama_url_entry.set_placeholder_text(DEFAULT_OLLAMA_URL)
+        append_setting_field(ollama_section, "Ollama URL", ollama_url_entry)
+
+        model_picker_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        append_setting_field(ollama_section, "Ollama model", model_picker_row)
+        model_store = Gtk.StringList.new(["Choose an available model"])
+        model_picker = Gtk.DropDown()
+        model_picker.set_model(model_store)
+        model_picker.add_css_class("qt-settings-input")
+        model_picker.set_hexpand(True)
+        model_picker_row.append(model_picker)
+        scan_button = Gtk.Button(label="Scan models")
+        scan_button.add_css_class("qt-btn")
+        model_picker_row.append(scan_button)
+        scan_status = Gtk.Label(label="Scanning for Ollama models…", xalign=0)
+        scan_status.add_css_class("qt-settings-desc")
+        ollama_section.append(scan_status)
+
+        def on_scan_models(*_):
+            scan_button.set_sensitive(False)
+            scan_status.set_text("Scanning for Ollama models…")
+            url = ollama_url_entry.get_text().strip().rstrip("/") or DEFAULT_OLLAMA_URL
+
+            def scan():
+                try:
+                    models = list_ollama_models(url)
+                    error = None
+                except RuntimeError as err:
+                    models = []
+                    error = str(err)
+                GLib.idle_add(update_model_list, models, error)
+
+            threading.Thread(target=scan, daemon=True).start()
+
+        def update_model_list(models, error):
+            if self.settings_window is not win:
+                return GLib.SOURCE_REMOVE
+            current_model = ollama_model
+            model_store.splice(0, model_store.get_n_items(), ["Choose an available model", *models])
+            scan_button.set_sensitive(True)
+            if error:
+                scan_status.set_text(f"Scan failed: {error}")
+            elif not models:
+                suggested_model = current_model or DEFAULT_OLLAMA_MODEL
+                scan_status.set_text(
+                    f"No local models found. Run: ollama pull {suggested_model}"
+                )
+            elif current_model not in models:
+                scan_status.set_text(
+                    f"Current model is not installed. Run: ollama pull {current_model}"
+                )
+            else:
+                scan_status.set_text(f"Found {len(models)} available model(s).")
+            if current_model in models:
+                model_picker.set_selected(models.index(current_model) + 1)
+            else:
+                model_picker.set_selected(0)
+            return GLib.SOURCE_REMOVE
+
+        scan_button.connect("clicked", on_scan_models)
+
+        gemini_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        gemini_section.add_css_class("qt-settings-section")
+        content.append(gemini_section)
+        gemini_heading = Gtk.Label(label="GEMINI FALLBACK", xalign=0)
+        gemini_heading.add_css_class("qt-settings-section-title")
+        gemini_section.append(gemini_heading)
+        gemini_desc = Gtk.Label(
+            label="Used only with Google Translate when it returns a rate limit error (429).",
+            xalign=0,
+            wrap=True,
+        )
+        gemini_desc.add_css_class("qt-settings-desc")
+        gemini_section.append(gemini_desc)
+        key_entry = Gtk.PasswordEntry()
+        key_entry.set_show_peek_icon(True)
+        key_entry.add_css_class("qt-settings-input")
+        key_entry.set_text(api_key)
+        append_setting_field(gemini_section, "Gemini API key", key_entry)
+
+        model_entry = Gtk.Entry()
+        model_entry.add_css_class("qt-settings-input")
+        model_entry.set_text(gemini_model)
+        model_entry.set_placeholder_text(DEFAULT_GEMINI_MODEL)
+        append_setting_field(gemini_section, "Gemini model", model_entry)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        actions.set_halign(Gtk.Align.END)
+        actions.set_margin_top(4)
+        box.append(actions)
+
+        cancel_btn = Gtk.Button(label="Cancel")
+        cancel_btn.add_css_class("qt-btn")
+        cancel_btn.connect("clicked", lambda *_: win.close())
+        actions.append(cancel_btn)
+
+        save_btn = Gtk.Button(label="Save")
+        save_btn.add_css_class("qt-btn")
+        save_btn.add_css_class("qt-btn-primary")
+
+        def on_save(*_):
+            config = load_config()
+            previous_provider = get_provider()
+            selected_provider = "ollama" if provider_combo.get_selected() == 0 else "google"
+            config["provider"] = selected_provider
+            config["ollama_url"] = ollama_url_entry.get_text().strip().rstrip("/") or DEFAULT_OLLAMA_URL
+            selected_model = model_picker.get_selected()
+            config["ollama_model"] = (
+                model_store.get_string(selected_model)
+                if selected_model > 0
+                else ollama_model
+            ) or DEFAULT_OLLAMA_MODEL
+            config["gemini_api_key"] = key_entry.get_text().strip()
+            config["gemini_model"] = model_entry.get_text().strip() or DEFAULT_GEMINI_MODEL
+            save_config(config)
+            if selected_provider != previous_provider:
+                self.request_id += 1
+            win.close()
+
+        save_btn.connect("clicked", on_save)
+        actions.append(save_btn)
+
+        def on_close(*_):
+            self.settings_window = None
+            return False
+
+        win.connect("close-request", on_close)
+
+        keys = Gtk.EventControllerKey()
+        keys.connect(
+            "key-pressed",
+            lambda _c, kv, _kc, _st: (win.close() or True) if kv == Gdk.KEY_Escape else False,
+        )
+        win.add_controller(keys)
+        win.present()
+        key_entry.grab_focus()
+        on_scan_models()
 
     def _copy_result(self, _button, code):
         self.window.get_clipboard().set(self.translations[code])
@@ -473,27 +969,51 @@ class TranslateApp(Gtk.Application):
         button.remove_css_class("qt-copied")
         return GLib.SOURCE_REMOVE
 
+    def _current_text(self):
+        buffer = self.entry.get_buffer()
+        return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False).strip()
+
+    def _fit_input_height(self):
+        """Expand the collapsed window vertically so wrapped/multiline input stays visible."""
+        if self.window is not None and not self.results_card.get_visible():
+            _min_h, nat_h, _, _ = self.window.get_child().measure(Gtk.Orientation.VERTICAL, 800)
+            self.window.set_default_size(800, max(82, nat_h))
+        return GLib.SOURCE_REMOVE
+
     def _on_text_changed(self, buffer):
-        """Debounce typing and invalidate responses for older input."""
+        """Keep the results hidden while typing and invalidate older requests."""
         self.request_id += 1
-        if self.timer_id:
-            GLib.source_remove(self.timer_id)
-            self.timer_id = 0
-        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False).strip()
         self.placeholder.set_visible(buffer.get_char_count() == 0)
-        self.results_card.set_visible(bool(text))
-        self.footer.set_visible(bool(text))
-        self.window.set_default_size(800, 550 if text else 82)
+        if self.results_card.get_visible():
+            self.results_card.set_visible(False)
+            self.footer.set_visible(False)
+            GLib.timeout_add(60, self._position_window)
+        GLib.idle_add(self._fit_input_height)
+        self.translations.clear()
+        self.japanese_ruby.set_visible(False)
+        self.chinese_pinyin.set_visible(False)
+        for label, button in self.rows.values():
+            label.set_visible(True)
+            label.set_text("—")
+            button.set_sensitive(False)
+
+    def _submit_translation(self):
+        """Reveal the results card and start translation when Enter is pressed."""
+        text = self._current_text()
+        if not text:
+            return
+        self.request_id += 1
+        self.results_card.set_visible(True)
+        self.footer.set_visible(True)
+        self.window.set_default_size(800, 640)
         GLib.timeout_add(60, self._position_window)
         self.translations.clear()
         self.japanese_ruby.set_visible(False)
         self.chinese_pinyin.set_visible(False)
         for label, button in self.rows.values():
             label.set_visible(True)
-            label.set_text("Đang chờ…" if text else "—")
             button.set_sensitive(False)
-        if text:
-            self.timer_id = GLib.timeout_add(DEBOUNCE_MS, self._start_translation, text, self.request_id)
+        self._start_translation(text, self.request_id)
 
     def _position_window(self):
         """Center on the X screen and place the input a quarter down its height."""
@@ -522,53 +1042,152 @@ class TranslateApp(Gtk.Application):
         return GLib.SOURCE_REMOVE
 
     def _start_translation(self, text, request_id):
-        """Start independent requests without blocking the GTK event loop."""
-        self.timer_id = 0
+        """Start translation with local Ollama or Google Translate (+ Gemini fallback)."""
+        if get_provider() == "ollama":
+            ollama_url, ollama_model = get_ollama_config()
+            for code, _name in LANGUAGES:
+                label, _button = self.rows[code]
+                label.set_text(f"Translating with Ollama ({ollama_model})…")
+            threading.Thread(
+                target=self._translate_ollama_batch,
+                args=(text, request_id, ollama_url, ollama_model),
+                daemon=True,
+            ).start()
+            return GLib.SOURCE_REMOVE
+
+        self.google_failed_codes[request_id] = set()
         for code, _name in LANGUAGES:
             label, _button = self.rows[code]
-            label.set_text("Đang dịch…")
+            label.set_text("Translating with Google Translate…")
             threading.Thread(
                 target=self._translate_one, args=(text, code, request_id), daemon=True
             ).start()
         return GLib.SOURCE_REMOVE
 
-    def _translate_one(self, text, code, request_id):
-        """Run network work off the UI thread, then queue its result on GTK."""
+    def _translate_ollama_batch(self, text, request_id, ollama_url, ollama_model):
         try:
-            result, success = translate(text, code), True
+            results = translate_with_ollama(text, ollama_url, ollama_model)
+            error_msg = None
         except RuntimeError as error:
-            result, success = str(error), False
+            results = {}
+            error_msg = str(error)
+        annotated = {}
+        for code, value in results.items():
+            annotated[code] = (value, *self._reading_annotations(code, value))
+        GLib.idle_add(self._apply_ollama_results, request_id, annotated, error_msg)
+
+    def _apply_ollama_results(self, request_id, annotated, error_msg):
+        if request_id != self.request_id or self.window is None:
+            return GLib.SOURCE_REMOVE
+        for code, _name in LANGUAGES:
+            if code in annotated:
+                value, readings, romanization = annotated[code]
+                self._render_row(code, value, True, readings, romanization)
+            else:
+                self._render_row(code, error_msg or "Ollama returned no translations", False, None, None)
+        return GLib.SOURCE_REMOVE
+
+    def _reading_annotations(self, code, result):
+        """Build offline furigana/pinyin annotations without risking the translation."""
         readings = None
         romanization = None
-        if code == "ja" and success:
+        if code == "ja":
             try:
                 readings = furigana_segments(result)
             except Exception:
-                # A dictionary failure must not discard a valid translation.
                 readings = [(result, None)]
-        elif code == "zh-CN" and success:
+        elif code == "zh-CN":
             try:
                 romanization = pinyin_line(result)
             except Exception:
                 romanization = None
-        GLib.idle_add(self._show_result, code, request_id, result, success, readings, romanization)
+        return readings, romanization
 
-    def _show_result(self, code, request_id, result, success, readings, romanization):
+    def _translate_one(self, text, code, request_id):
+        """Run Google Translate off the UI thread; signal fallback on HTTP 429."""
+        rate_limited = False
+        try:
+            result, success = translate(text, code), True
+        except RateLimitError as error:
+            result, success, rate_limited = str(error), False, True
+        except RuntimeError as error:
+            result, success = str(error), False
+        readings, romanization = self._reading_annotations(code, result) if success else (None, None)
+        GLib.idle_add(
+            self._show_result, code, request_id, result, success, readings, romanization, text, rate_limited
+        )
+
+    def _start_gemini_fallback(self, text, request_id, api_key, model):
+        """Send one Gemini request to fill every row where Google was rate-limited."""
+        self.gemini_fallback_requests.add(request_id)
+        threading.Thread(
+            target=self._translate_gemini_batch,
+            args=(text, request_id, api_key, model),
+            daemon=True,
+        ).start()
+
+    def _translate_gemini_batch(self, text, request_id, api_key, model):
+        try:
+            results = translate_with_gemini(text, api_key, model)
+            error_msg = None
+        except RuntimeError as error:
+            results = {}
+            error_msg = str(error)
+        annotated = {}
+        for code, value in results.items():
+            annotated[code] = (value, *self._reading_annotations(code, value))
+        GLib.idle_add(self._apply_gemini_results, request_id, annotated, error_msg)
+
+    def _apply_gemini_results(self, request_id, annotated, error_msg):
+        if request_id != self.request_id or self.window is None:
+            return GLib.SOURCE_REMOVE
+        failed = self.google_failed_codes.get(request_id, set())
+        for code in list(failed):
+            if code in self.translations:
+                continue
+            if code in annotated:
+                value, readings, romanization = annotated[code]
+                self._render_row(code, value, True, readings, romanization)
+            else:
+                self._render_row(code, error_msg or "Gemini returned no translations", False, None, None)
+        return GLib.SOURCE_REMOVE
+
+    def _render_row(self, code, result, success, readings, romanization):
+        label, button = self.rows[code]
+        if success:
+            self.translations[code] = result
+        if code == "ja" and success:
+            self._show_japanese_readings(readings)
+            label.set_visible(False)
+        else:
+            label.set_visible(True)
+            label.set_text(result)
+        if code == "zh-CN":
+            self.chinese_pinyin.set_text(romanization or "")
+            self.chinese_pinyin.set_visible(bool(success and romanization))
+        button.set_sensitive(success)
+
+    def _show_result(self, code, request_id, result, success, readings, romanization, text="", rate_limited=False):
         """Ignore responses that arrive after the user has edited the query."""
         if request_id == self.request_id and self.window is not None:
-            label, button = self.rows[code]
-            if success:
-                self.translations[code] = result
-            if code == "ja" and success:
-                self._show_japanese_readings(readings)
-                label.set_visible(False)
-            else:
-                label.set_visible(True)
-                label.set_text(result)
-            if code == "zh-CN":
-                self.chinese_pinyin.set_text(romanization or "")
-                self.chinese_pinyin.set_visible(bool(success and romanization))
-            button.set_sensitive(success)
+            if not success and rate_limited:
+                if get_provider() != "google":
+                    self._render_row(
+                        code, "Provider changed; press Enter to translate again", False, None, None
+                    )
+                    return GLib.SOURCE_REMOVE
+                self.google_failed_codes.setdefault(request_id, set()).add(code)
+                api_key, model = get_gemini_config()
+                if api_key:
+                    self._render_row(
+                        code, "Google Translate rate-limited; translating with Gemini…",
+                        False, None, None
+                    )
+                    if request_id not in self.gemini_fallback_requests:
+                        self._start_gemini_fallback(text, request_id, api_key, model)
+                    return GLib.SOURCE_REMOVE
+                result = f"{result} (Press Ctrl+, to add a Gemini API key)"
+            self._render_row(code, result, success, readings, romanization)
         return GLib.SOURCE_REMOVE
 
     def _show_japanese_readings(self, readings):
