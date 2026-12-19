@@ -3,6 +3,7 @@
 
 import json
 import threading
+from pathlib import Path
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,6 +27,7 @@ LANGUAGES = (
 LANGUAGE_MARKS = {"ja": "日", "en": "EN", "zh-CN": "中", "vi": "VI"}
 TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
 DEBOUNCE_MS = 650
+ASSETS = Path(__file__).resolve().parent / "assets"
 
 
 def translate(text: str, language: str) -> str:
@@ -74,6 +76,8 @@ class TranslateApp(Gtk.Application):
         self.window = None
         self.entry = None
         self.send_button = None
+        self.results_card = None
+        self.footer = None
         self.rows = {}
         self.translations = {}
         self.japanese_ruby = None
@@ -108,7 +112,7 @@ class TranslateApp(Gtk.Application):
         """Create the launcher surface and four independently updated rows."""
         self.window = Gtk.ApplicationWindow(application=self)
         self.window.set_title("Sani")
-        self.window.set_default_size(760, 550)
+        self.window.set_default_size(760, 94)
         self.window.set_resizable(True)
         self.window.set_decorated(False)
         self.window.connect("close-request", self._hide_on_close)
@@ -117,88 +121,86 @@ class TranslateApp(Gtk.Application):
         css.load_from_data(b"""
             window { background: transparent; }
             .qt-root {
-                padding: 18px;
-                background: rgba(69, 36, 41, 0.82);
-                backdrop-filter: blur(24px);
-                border: 1px solid #b77d7f;
-                border-radius: 18px;
-                color: #fff0ea;
+                padding: 8px;
+                background: transparent;
+                color: #edf2e4;
             }
             .qt-search {
                 min-height: 62px;
                 padding: 0 18px;
-                background: rgba(138, 79, 82, 0.62);
+                background: rgba(69, 82, 48, 0.72);
                 backdrop-filter: blur(16px);
-                border: 2px solid #d39491;
+                border: 1px solid #91a476;
                 border-radius: 16px;
             }
-            .qt-search-icon { color: #ffd1c3; margin-right: 12px; }
+            .qt-search-icon { color: #d5e1c3; margin-right: 12px; }
             .qt-entry, .qt-entry:focus {
                 background: transparent;
                 border: none;
                 box-shadow: none;
                 outline: none;
-                color: #fff5f0;
-                font-size: 19px;
+                color: #f4f5ed;
+                font-size: 15px;
                 min-height: 54px;
                 padding: 0;
             }
             .qt-send {
-                color: #fff4ee;
-                background: #be716f;
-                border: 1px solid #edaaa1;
+                color: #f2f5e9;
+                background: #455230;
+                border: 1px solid #829365;
                 border-radius: 10px;
                 min-width: 40px;
                 min-height: 38px;
             }
-            .qt-send:hover { background: #d48780; }
+            .qt-send:hover { background: #58683d; }
+            .qt-send.qt-pressed { background: #91a476; }
             .qt-send:disabled { opacity: 0.45; }
             .qt-send image { color: #fff4ee; }
             .qt-results {
                 margin-top: 14px;
-                background: rgba(102, 55, 61, 0.68);
+                background: rgba(69, 82, 48, 0.72);
                 backdrop-filter: blur(20px);
-                border: 1px solid #ad777b;
+                border: 1px solid #91a476;
                 border-radius: 16px;
             }
             .qt-section-header { padding: 14px 18px 8px; }
-            .qt-section-title { color: #ffd4c9; font-weight: 700; font-size: 12px; }
-            .qt-section-status { color: #e1bbb8; font-size: 11px; }
+            .qt-section-title { color: #e4edcf; font-weight: 700; font-size: 12px; }
             .qt-row {
                 padding: 12px 18px;
                 margin: 2px 8px;
                 border-radius: 11px;
-                background: rgba(146, 84, 89, 0.55);
+                background: rgba(83, 98, 59, 0.56);
                 backdrop-filter: blur(12px);
             }
             .qt-row:last-child { margin-bottom: 10px; }
             .qt-mark {
-                color: #ffe4d9;
-                background: #825055;
-                border: 1px solid #c88b8b;
+                color: #edf2e4;
+                background: #53643b;
+                border: 1px solid #91a476;
                 border-radius: 8px;
                 min-width: 32px;
                 min-height: 32px;
                 font-weight: 700;
                 font-size: 12px;
             }
-            .qt-language { color: #ffd9cd; font-weight: 700; font-size: 13px; }
-            .qt-result { color: #fff4f1; font-size: 16px; }
-            .qt-ruby-reading { color: #ffd2c8; font-size: 11px; }
-            .qt-ruby-base { color: #fff4f1; font-size: 16px; }
-            .qt-pinyin { color: #ffd2c8; font-size: 13px; }
+            .qt-language { color: #e4edcf; font-weight: 700; font-size: 13px; }
+            .qt-result { color: #f4f5ed; font-size: 14px; }
+            .qt-ruby-reading { color: #d5e1c3; font-size: 10px; }
+            .qt-ruby-base { color: #f4f5ed; font-size: 14px; }
+            .qt-pinyin { color: #d5e1c3; font-size: 12px; }
             .qt-copy {
-                color: #ffe0d4;
+                color: #e8efdc;
                 background: transparent;
                 border: 1px solid transparent;
                 border-radius: 8px;
                 min-width: 34px;
                 min-height: 32px;
             }
-            .qt-copy:hover { background: #a2696c; border-color: #d29594; }
+            .qt-copy:hover { background: #66764b; border-color: #a1b47d; }
+            .qt-copy.qt-copied { background: #66764b; border-color: #a1b47d; }
             .qt-copy:disabled { opacity: 0.35; }
             .qt-footer { padding: 8px 4px 0; }
-            .qt-hint { color: #e3bdb9; font-size: 11px; }
+            .qt-hint { color: #d5e1c3; font-size: 11px; }
         """)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -218,13 +220,14 @@ class TranslateApp(Gtk.Application):
         search.append(icon)
 
         self.entry = Gtk.Entry()
-        self.entry.set_placeholder_text("Nhập gì đó để dịch…")
+        self.entry.set_placeholder_text("Type to translate...")
         self.entry.set_hexpand(True)
         self.entry.add_css_class("qt-entry")
         self.entry.connect("changed", self._on_text_changed)
         self.entry.connect("activate", self._send_now)
         search.append(self.entry)
-        self.send_button = Gtk.Button.new_from_icon_name("mail-send-symbolic")
+        self.send_button = Gtk.Button()
+        self.send_button.set_child(Gtk.Image.new_from_file(str(ASSETS / "send.svg")))
         self.send_button.add_css_class("qt-send")
         self.send_button.set_tooltip_text("Dịch ngay")
         self.send_button.set_sensitive(False)
@@ -238,13 +241,12 @@ class TranslateApp(Gtk.Application):
         section_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         section_header.add_css_class("qt-section-header")
         results_card.append(section_header)
-        section_title = Gtk.Label(label="BẢN DỊCH", xalign=0)
+        section_title = Gtk.Label(label="TRANSLATIONS", xalign=0)
         section_title.add_css_class("qt-section-title")
         section_title.set_hexpand(True)
         section_header.append(section_title)
-        status = Gtk.Label(label="TỰ ĐỘNG PHÁT HIỆN NGÔN NGỮ")
-        status.add_css_class("qt-section-status")
-        section_header.append(status)
+        self.results_card = results_card
+        results_card.set_visible(False)
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_vexpand(True)
@@ -264,7 +266,8 @@ class TranslateApp(Gtk.Application):
             language.add_css_class("qt-language")
             language.set_hexpand(True)
             header.append(language)
-            copy = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
+            copy = Gtk.Button()
+            copy.set_child(Gtk.Image.new_from_file(str(ASSETS / "copy.svg")))
             copy.add_css_class("qt-copy")
             copy.set_tooltip_text(f"Sao chép bản dịch {name}")
             copy.set_sensitive(False)
@@ -294,6 +297,8 @@ class TranslateApp(Gtk.Application):
 
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         footer.add_css_class("qt-footer")
+        footer.set_visible(False)
+        self.footer = footer
         root.append(footer)
         hint = Gtk.Label(label="ESC ẩn cửa sổ   ·   CTRL+Q thoát", xalign=0)
         hint.add_css_class("qt-hint")
@@ -322,6 +327,14 @@ class TranslateApp(Gtk.Application):
 
     def _copy_result(self, _button, code):
         self.window.get_clipboard().set(self.translations[code])
+        _button.set_child(Gtk.Image.new_from_file(str(ASSETS / "check.svg")))
+        _button.add_css_class("qt-copied")
+        GLib.timeout_add(1100, self._restore_copy_icon, _button)
+
+    def _restore_copy_icon(self, button):
+        button.set_child(Gtk.Image.new_from_file(str(ASSETS / "copy.svg")))
+        button.remove_css_class("qt-copied")
+        return GLib.SOURCE_REMOVE
 
     def _on_text_changed(self, entry):
         """Debounce typing and invalidate responses for older input."""
@@ -331,6 +344,9 @@ class TranslateApp(Gtk.Application):
             self.timer_id = 0
         text = entry.get_text().strip()
         self.send_button.set_sensitive(bool(text))
+        self.results_card.set_visible(bool(text))
+        self.footer.set_visible(bool(text))
+        self.window.set_default_size(760, 550 if text else 94)
         self.translations.clear()
         self.japanese_ruby.set_visible(False)
         self.chinese_pinyin.set_visible(False)
@@ -350,7 +366,13 @@ class TranslateApp(Gtk.Application):
             GLib.source_remove(self.timer_id)
             self.timer_id = 0
         self.request_id += 1
+        self.send_button.add_css_class("qt-pressed")
+        GLib.timeout_add(300, self._restore_send_button)
         self._start_translation(text, self.request_id)
+
+    def _restore_send_button(self):
+        self.send_button.remove_css_class("qt-pressed")
+        return GLib.SOURCE_REMOVE
 
     def _start_translation(self, text, request_id):
         """Start independent requests without blocking the GTK event loop."""
