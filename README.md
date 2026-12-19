@@ -6,7 +6,7 @@ Sani là ứng dụng dịch nhanh cho **GNOME trên Linux**. Gọi cửa sổ b
 
 - Tự nhận diện ngôn ngữ đầu vào và dịch sang bốn ngôn ngữ.
 - Tự dịch sau khi ngừng gõ 650 ms; các yêu cầu cũ sẽ không ghi đè kết quả của văn bản mới.
-- Sao chép từng bản dịch bằng nút bên cạnh tên ngôn ngữ.
+- Bấm biểu tượng gửi hoặc `Enter` để dịch ngay; sao chép từng bản dịch bằng nút bên cạnh tên ngôn ngữ.
 - Dùng một tiến trình duy nhất: nhấn phím tắt lần nữa để ẩn hoặc hiện lại cửa sổ.
 - Cài trong tài khoản người dùng, không cần quyền quản trị.
 
@@ -38,6 +38,7 @@ python3 quick_translate.py
 | --- | --- |
 | `Ctrl+Alt+Space` | Mở hoặc ẩn Sani |
 | Nhập văn bản | Dịch sang Nhật, Anh, Trung giản thể và Việt |
+| Biểu tượng gửi hoặc `Enter` | Dịch ngay, không chờ hết 650 ms |
 | Nút sao chép trên từng dòng | Sao chép bản dịch đó |
 | `Esc` | Ẩn cửa sổ |
 | `Ctrl+Q` | Thoát hẳn ứng dụng |

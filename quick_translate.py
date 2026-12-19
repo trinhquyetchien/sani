@@ -70,6 +70,7 @@ class TranslateApp(Gtk.Application):
         )
         self.window = None
         self.entry = None
+        self.send_button = None
         self.rows = {}
         self.timer_id = 0
         self.request_id = 0
@@ -111,78 +112,84 @@ class TranslateApp(Gtk.Application):
             window { background: transparent; }
             .qt-root {
                 padding: 18px;
-                background: #302b3b;
-                border: 1px solid #7e708c;
+                background: rgba(69, 36, 41, 0.82);
+                backdrop-filter: blur(24px);
+                border: 1px solid #b77d7f;
                 border-radius: 18px;
-                color: #eeeaf2;
+                color: #fff0ea;
             }
             .qt-search {
                 min-height: 62px;
                 padding: 0 18px;
-                background: #5c5069;
-                border: 2px solid #8e7e9e;
+                background: rgba(138, 79, 82, 0.62);
+                backdrop-filter: blur(16px);
+                border: 2px solid #d39491;
                 border-radius: 16px;
             }
-            .qt-search-icon { color: #e7d98e; margin-right: 12px; }
+            .qt-search-icon { color: #ffd1c3; margin-right: 12px; }
             .qt-entry, .qt-entry:focus {
                 background: transparent;
                 border: none;
                 box-shadow: none;
                 outline: none;
-                color: #fff5c3;
+                color: #fff5f0;
                 font-size: 19px;
                 min-height: 54px;
                 padding: 0;
             }
-            .qt-keycap {
-                color: #d7caaa;
-                background: #473e53;
-                border: 1px solid #887991;
-                border-radius: 7px;
-                padding: 5px 8px;
-                font-size: 11px;
+            .qt-send {
+                color: #fff4ee;
+                background: #be716f;
+                border: 1px solid #edaaa1;
+                border-radius: 10px;
+                min-width: 40px;
+                min-height: 38px;
             }
+            .qt-send:hover { background: #d48780; }
+            .qt-send:disabled { opacity: 0.45; }
+            .qt-send image { color: #fff4ee; }
             .qt-results {
                 margin-top: 14px;
-                background: #51465e;
-                border: 1px solid #81718f;
+                background: rgba(102, 55, 61, 0.68);
+                backdrop-filter: blur(20px);
+                border: 1px solid #ad777b;
                 border-radius: 16px;
             }
             .qt-section-header { padding: 14px 18px 8px; }
-            .qt-section-title { color: #f1df91; font-weight: 700; font-size: 12px; }
-            .qt-section-status { color: #c3b5ca; font-size: 11px; }
+            .qt-section-title { color: #ffd4c9; font-weight: 700; font-size: 12px; }
+            .qt-section-status { color: #e1bbb8; font-size: 11px; }
             .qt-row {
                 padding: 12px 18px;
                 margin: 2px 8px;
                 border-radius: 11px;
-                background: #5d526b;
+                background: rgba(146, 84, 89, 0.55);
+                backdrop-filter: blur(12px);
             }
             .qt-row:last-child { margin-bottom: 10px; }
             .qt-mark {
-                color: #f4e39c;
-                background: #463e54;
-                border: 1px solid #8d7996;
+                color: #ffe4d9;
+                background: #825055;
+                border: 1px solid #c88b8b;
                 border-radius: 8px;
                 min-width: 32px;
                 min-height: 32px;
                 font-weight: 700;
                 font-size: 12px;
             }
-            .qt-language { color: #f0df95; font-weight: 700; font-size: 13px; }
-            .qt-result { color: #f5f1f4; font-size: 16px; }
+            .qt-language { color: #ffd9cd; font-weight: 700; font-size: 13px; }
+            .qt-result { color: #fff4f1; font-size: 16px; }
             .qt-copy {
-                color: #e6dba8;
+                color: #ffe0d4;
                 background: transparent;
                 border: 1px solid transparent;
                 border-radius: 8px;
                 min-width: 34px;
                 min-height: 32px;
             }
-            .qt-copy:hover { background: #75677e; border-color: #a28eab; }
+            .qt-copy:hover { background: #a2696c; border-color: #d29594; }
             .qt-copy:disabled { opacity: 0.35; }
             .qt-footer { padding: 8px 4px 0; }
-            .qt-hint { color: #b8aebc; font-size: 11px; }
-            .qt-brand { color: #e2d28d; font-size: 11px; }
+            .qt-hint { color: #e3bdb9; font-size: 11px; }
         """)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -206,10 +213,14 @@ class TranslateApp(Gtk.Application):
         self.entry.set_hexpand(True)
         self.entry.add_css_class("qt-entry")
         self.entry.connect("changed", self._on_text_changed)
+        self.entry.connect("activate", self._send_now)
         search.append(self.entry)
-        keycap = Gtk.Label(label="CTRL  ALT  SPACE")
-        keycap.add_css_class("qt-keycap")
-        search.append(keycap)
+        self.send_button = Gtk.Button.new_from_icon_name("mail-send-symbolic")
+        self.send_button.add_css_class("qt-send")
+        self.send_button.set_tooltip_text("Dịch ngay")
+        self.send_button.set_sensitive(False)
+        self.send_button.connect("clicked", self._send_now)
+        search.append(self.send_button)
 
         results_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         results_card.add_css_class("qt-results")
@@ -264,9 +275,6 @@ class TranslateApp(Gtk.Application):
         hint.add_css_class("qt-hint")
         hint.set_hexpand(True)
         footer.append(hint)
-        brand = Gtk.Label(label="SANI  ·  4 NGÔN NGỮ")
-        brand.add_css_class("qt-brand")
-        footer.append(brand)
 
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key_pressed)
@@ -299,11 +307,23 @@ class TranslateApp(Gtk.Application):
             GLib.source_remove(self.timer_id)
             self.timer_id = 0
         text = entry.get_text().strip()
+        self.send_button.set_sensitive(bool(text))
         for label, button in self.rows.values():
             label.set_text("Đang chờ…" if text else "—")
             button.set_sensitive(False)
         if text:
             self.timer_id = GLib.timeout_add(DEBOUNCE_MS, self._start_translation, text, self.request_id)
+
+    def _send_now(self, _widget):
+        """Translate immediately when the send button or Enter is pressed."""
+        text = self.entry.get_text().strip()
+        if not text:
+            return
+        if self.timer_id:
+            GLib.source_remove(self.timer_id)
+            self.timer_id = 0
+        self.request_id += 1
+        self._start_translation(text, self.request_id)
 
     def _start_translation(self, text, request_id):
         """Start independent requests without blocking the GTK event loop."""
