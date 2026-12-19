@@ -17,7 +17,9 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk
+gi.require_version("Gsk", "4.0")
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gdk, Gio, GLib, Graphene, Gsk, Gtk
 try:
     gi.require_version("GdkX11", "4.0")
     from gi.repository import GdkX11
@@ -83,6 +85,96 @@ def translate(text: str, language: str) -> str:
     if not result.strip():
         raise RuntimeError("Không có bản dịch")
     return result
+
+
+class WrapLayout(Gtk.LayoutManager):
+    """Flow inline ruby tokens left-to-right without FlowBox grid columns."""
+
+    def __init__(self, spacing_x=0, spacing_y=4):
+        super().__init__()
+        self.spacing_x = spacing_x
+        self.spacing_y = spacing_y
+
+    def _children(self, widget):
+        child = widget.get_first_child()
+        while child is not None:
+            if child.should_layout():
+                yield child
+            child = child.get_next_sibling()
+
+    def _layout_rows(self, widget, max_width):
+        rows = []
+        row = []
+        row_width = 0
+        row_height = 0
+        for child in self._children(widget):
+            min_w, nat_w, _, _ = child.measure(Gtk.Orientation.HORIZONTAL, -1)
+            min_h, nat_h, _, _ = child.measure(Gtk.Orientation.VERTICAL, nat_w)
+            w = max(min_w, nat_w)
+            h = max(min_h, nat_h)
+            if row and max_width > 0 and row_width + self.spacing_x + w > max_width:
+                rows.append((row, row_height))
+                row = []
+                row_width = 0
+                row_height = 0
+            if row:
+                row_width += self.spacing_x
+            row.append((child, row_width, w, h))
+            row_width += w
+            row_height = max(row_height, h)
+        if row:
+            rows.append((row, row_height))
+        return rows
+
+    def do_get_request_mode(self, _widget):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, widget, orientation, for_size):
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            min_w = 0
+            nat_w = 0
+            for child in self._children(widget):
+                c_min, c_nat, _, _ = child.measure(Gtk.Orientation.HORIZONTAL, -1)
+                min_w = max(min_w, c_min)
+                if nat_w:
+                    nat_w += self.spacing_x
+                nat_w += c_nat
+            return min_w, nat_w, -1, -1
+
+        rows = self._layout_rows(widget, for_size)
+        total_h = sum(h for _, h in rows)
+        if len(rows) > 1:
+            total_h += self.spacing_y * (len(rows) - 1)
+        return total_h, total_h, -1, -1
+
+    def do_allocate(self, widget, width, _height, _baseline):
+        rows = self._layout_rows(widget, width)
+        y = 0
+        point = Graphene.Point()
+        for row, row_height in rows:
+            for child, x, w, h in row:
+                # Align bases to the bottom of the row so kana and kanji share one baseline.
+                point.init(x, y + row_height - h)
+                child.allocate(w, h, -1, Gsk.Transform().translate(point))
+            y += row_height + self.spacing_y
+
+
+class RubyWrapBox(Gtk.Widget):
+    """Lightweight container using WrapLayout for tightly packed ruby text."""
+
+    def __init__(self, spacing_x=0, spacing_y=4):
+        super().__init__(layout_manager=WrapLayout(spacing_x, spacing_y))
+
+    def clear(self):
+        while child := self.get_first_child():
+            child.unparent()
+
+    def append(self, child):
+        child.set_parent(self)
+
+    def do_dispose(self):
+        self.clear()
+        Gtk.Widget.do_dispose(self)
 
 
 class TranslateApp(Gtk.Application):
@@ -152,7 +244,7 @@ class TranslateApp(Gtk.Application):
             }
             .qt-search {
                 min-height: 50px;
-                padding: 0 18px;
+                padding: 6px 18px;
                 background: rgba(70, 58, 93, 0.72);
                 backdrop-filter: blur(16px);
                 border: 1px solid #9686b3;
@@ -168,10 +260,10 @@ class TranslateApp(Gtk.Application):
             }
             .qt-entry {
                 color: #f5f1fa;
-                font-size: 15px;
-                padding: 8px 0;
+                font-size: 17px;
+                padding: 0;
             }
-            .qt-placeholder { color: #beb2d1; font-size: 13px; }
+            .qt-placeholder { color: #beb2d1; font-size: 17px; }
             .qt-results {
                 margin-top: 14px;
                 background: rgba(70, 58, 93, 0.72);
@@ -201,8 +293,9 @@ class TranslateApp(Gtk.Application):
             }
             .qt-language { color: #e9e1f3; font-weight: 700; font-size: 13px; }
             .qt-result { color: #f5f1fa; font-size: 14px; }
-            .qt-ruby-reading { color: #d6cce7; font-size: 10px; }
-            .qt-ruby-base { color: #f5f1fa; font-size: 14px; }
+            .qt-ruby { padding: 0; margin: 0; }
+            .qt-ruby-reading { color: #d6cce7; font-size: 9px; padding: 0; margin: 0; }
+            .qt-ruby-base { color: #f5f1fa; font-size: 14px; padding: 0; margin: 0; }
             .qt-pinyin { color: #d6cce7; font-size: 12px; }
             .qt-copy {
                 color: #e9e1f3;
@@ -227,39 +320,41 @@ class TranslateApp(Gtk.Application):
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         root.add_css_class("qt-root")
-        handle = Gtk.WindowHandle()
-        handle.set_child(root)
-        self.window.set_child(handle)
+        self.window.set_child(root)
 
         search = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         search.add_css_class("qt-search")
         root.append(search)
+        # Only wrap non-text chrome in WindowHandle so dragging on translation
+        # labels selects text instead of moving the launcher window.
+        search_handle = Gtk.WindowHandle()
         icon = Gtk.Image.new_from_icon_name("system-search-symbolic")
         icon.add_css_class("qt-search-icon")
         icon.set_valign(Gtk.Align.CENTER)
-        search.append(icon)
+        search_handle.set_child(icon)
+        search.append(search_handle)
 
         input_overlay = Gtk.Overlay()
         input_overlay.set_hexpand(True)
+        input_overlay.set_valign(Gtk.Align.CENTER)
         search.append(input_overlay)
         input_scroll = Gtk.ScrolledWindow()
         input_scroll.add_css_class("qt-input-scroll")
         input_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        input_scroll.set_min_content_height(36)
         input_scroll.set_max_content_height(140)
         input_scroll.set_propagate_natural_height(True)
         input_overlay.set_child(input_scroll)
         self.entry = Gtk.TextView()
         self.entry.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self.entry.set_hexpand(True)
+        self.entry.set_valign(Gtk.Align.CENTER)
         self.entry.add_css_class("qt-entry")
         self.entry.get_buffer().connect("changed", self._on_text_changed)
         input_scroll.set_child(self.entry)
         self.placeholder = Gtk.Label(label="Type to translate...", xalign=0)
         self.placeholder.add_css_class("qt-placeholder")
         self.placeholder.set_halign(Gtk.Align.FILL)
-        self.placeholder.set_valign(Gtk.Align.START)
-        self.placeholder.set_margin_top(9)
+        self.placeholder.set_valign(Gtk.Align.CENTER)
         self.placeholder.set_can_target(False)
         input_overlay.add_overlay(self.placeholder)
 
@@ -267,9 +362,11 @@ class TranslateApp(Gtk.Application):
         results_card.add_css_class("qt-results")
         results_card.set_vexpand(True)
         root.append(results_card)
+        section_handle = Gtk.WindowHandle()
         section_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         section_header.add_css_class("qt-section-header")
-        results_card.append(section_header)
+        section_handle.set_child(section_header)
+        results_card.append(section_handle)
         section_title = Gtk.Label(label="TRANSLATIONS", xalign=0)
         section_title.add_css_class("qt-section-title")
         section_title.set_hexpand(True)
@@ -288,13 +385,18 @@ class TranslateApp(Gtk.Application):
             row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             row.add_css_class("qt-row")
             header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row_handle = Gtk.WindowHandle()
+            row_handle.set_hexpand(True)
+            row_title = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             mark = Gtk.Label(label=LANGUAGE_MARKS[code])
             mark.add_css_class("qt-mark")
-            header.append(mark)
+            row_title.append(mark)
             language = Gtk.Label(label=name, xalign=0)
             language.add_css_class("qt-language")
             language.set_hexpand(True)
-            header.append(language)
+            row_title.append(language)
+            row_handle.set_child(row_title)
+            header.append(row_handle)
             copy = Gtk.Button()
             copy.set_child(Gtk.Image.new_from_file(str(ASSETS / "copy.svg")))
             copy.add_css_class("qt-copy")
@@ -307,13 +409,11 @@ class TranslateApp(Gtk.Application):
             result.add_css_class("qt-result")
             row.append(result)
             if code == "ja":
-                # FlowBox wraps token-sized ruby pairs as the window changes
-                # width. The ordinary label remains available for errors.
-                self.japanese_ruby = Gtk.FlowBox()
-                self.japanese_ruby.set_selection_mode(Gtk.SelectionMode.NONE)
-                self.japanese_ruby.set_max_children_per_line(100)
-                self.japanese_ruby.set_column_spacing(1)
-                self.japanese_ruby.set_row_spacing(4)
+                # WrapLayout packs token-sized ruby pairs tightly without
+                # Gtk.FlowBox's uniform grid column widths.
+                self.japanese_ruby = RubyWrapBox(spacing_x=0, spacing_y=4)
+                self.japanese_ruby.add_css_class("qt-ruby")
+                self.japanese_ruby.set_halign(Gtk.Align.FILL)
                 self.japanese_ruby.set_visible(False)
                 row.append(self.japanese_ruby)
             elif code == "zh-CN":
@@ -324,15 +424,17 @@ class TranslateApp(Gtk.Application):
             list_box.append(row)
             self.rows[code] = (result, copy)
 
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        footer.add_css_class("qt-footer")
+        footer = Gtk.WindowHandle()
+        footer_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        footer_box.add_css_class("qt-footer")
+        footer.set_child(footer_box)
         footer.set_visible(False)
         self.footer = footer
         root.append(footer)
         hint = Gtk.Label(label="ESC ẩn cửa sổ   ·   CTRL+Q thoát", xalign=0)
         hint.add_css_class("qt-hint")
         hint.set_hexpand(True)
-        footer.append(hint)
+        footer_box.append(hint)
 
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key_pressed)
@@ -465,17 +567,18 @@ class TranslateApp(Gtk.Application):
 
     def _show_japanese_readings(self, readings):
         """Render each reading above its kanji-bearing token."""
-        while child := self.japanese_ruby.get_child_at_index(0):
-            self.japanese_ruby.remove(child)
+        self.japanese_ruby.clear()
         for surface, reading in readings:
             pair = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-            top = Gtk.Label(label=reading or " ")
-            top.add_css_class("qt-ruby-reading")
-            pair.append(top)
-            base = Gtk.Label(label=surface)
+            pair.set_valign(Gtk.Align.END)
+            if reading:
+                top = Gtk.Label(label=reading)
+                top.add_css_class("qt-ruby-reading")
+                pair.append(top)
+            base = Gtk.Label(label=surface, selectable=True)
             base.add_css_class("qt-ruby-base")
             pair.append(base)
-            self.japanese_ruby.insert(pair, -1)
+            self.japanese_ruby.append(pair)
         self.japanese_ruby.set_visible(True)
 
 
