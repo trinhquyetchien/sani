@@ -40,6 +40,16 @@ DEBOUNCE_MS = 650
 ASSETS = Path(__file__).resolve().parent / "assets"
 
 
+def launcher_position(screen_geometry: str, window_geometry: str) -> tuple[int, int]:
+    """Use X server pixel sizes to place the window at screen center and 1/4 height."""
+    screen_width, screen_height = map(int, screen_geometry.split())
+    dimensions = dict(
+        line.split("=", 1) for line in window_geometry.splitlines() if "=" in line
+    )
+    window_width = int(dimensions["WIDTH"])
+    return (screen_width - window_width) // 2, screen_height // 4
+
+
 def translate(text: str, language: str) -> str:
     """Request one translation and turn service/network failures into readable errors.
 
@@ -378,24 +388,29 @@ class TranslateApp(Gtk.Application):
             self.timer_id = GLib.timeout_add(DEBOUNCE_MS, self._start_translation, text, self.request_id)
 
     def _position_window(self):
-        """Keep the input near Look's upper-screen position on GNOME XWayland."""
+        """Center on the X screen and place the input a quarter down its height."""
         surface = self.window.get_surface() if self.window else None
         if GdkX11 and surface and isinstance(surface, GdkX11.X11Surface):
-            monitor = Gdk.Display.get_default().get_monitor_at_surface(surface)
-            if monitor:
-                bounds = monitor.get_geometry()
-                x = bounds.x + (bounds.width - self.window.get_width()) // 2
-                y = bounds.y + int(bounds.height * 0.18)
-                try:
-                    subprocess.run(
-                        ["xdotool", "windowmove", str(surface.get_xid()), str(x), str(y)],
-                        check=False,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=1,
-                    )
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
+            xid = str(surface.get_xid())
+            try:
+                # GTK logical pixels can differ from XWayland pixels on a
+                # scaled display, so read both sizes from the same X server.
+                screen = subprocess.run(
+                    ["xdotool", "getdisplaygeometry"],
+                    capture_output=True, text=True, check=True, timeout=1,
+                )
+                window = subprocess.run(
+                    ["xdotool", "getwindowgeometry", "--shell", xid],
+                    capture_output=True, text=True, check=True, timeout=1,
+                )
+                x, y = launcher_position(screen.stdout, window.stdout)
+                subprocess.run(
+                    ["xdotool", "windowmove", xid, str(x), str(y)],
+                    check=True, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=1,
+                )
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                pass
         return GLib.SOURCE_REMOVE
 
     def _start_translation(self, text, request_id):
