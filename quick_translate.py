@@ -13,6 +13,9 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
+from furigana import furigana_segments
+from pinyin import pinyin_line
+
 
 LANGUAGES = (
     ("ja", "Tiếng Nhật"),
@@ -72,6 +75,9 @@ class TranslateApp(Gtk.Application):
         self.entry = None
         self.send_button = None
         self.rows = {}
+        self.translations = {}
+        self.japanese_ruby = None
+        self.chinese_pinyin = None
         self.timer_id = 0
         self.request_id = 0
 
@@ -178,6 +184,9 @@ class TranslateApp(Gtk.Application):
             }
             .qt-language { color: #ffd9cd; font-weight: 700; font-size: 13px; }
             .qt-result { color: #fff4f1; font-size: 16px; }
+            .qt-ruby-reading { color: #ffd2c8; font-size: 11px; }
+            .qt-ruby-base { color: #fff4f1; font-size: 16px; }
+            .qt-pinyin { color: #ffd2c8; font-size: 13px; }
             .qt-copy {
                 color: #ffe0d4;
                 background: transparent;
@@ -265,6 +274,21 @@ class TranslateApp(Gtk.Application):
             result = Gtk.Label(label="—", xalign=0, wrap=True, selectable=True)
             result.add_css_class("qt-result")
             row.append(result)
+            if code == "ja":
+                # FlowBox wraps token-sized ruby pairs as the window changes
+                # width. The ordinary label remains available for errors.
+                self.japanese_ruby = Gtk.FlowBox()
+                self.japanese_ruby.set_selection_mode(Gtk.SelectionMode.NONE)
+                self.japanese_ruby.set_max_children_per_line(100)
+                self.japanese_ruby.set_column_spacing(1)
+                self.japanese_ruby.set_row_spacing(4)
+                self.japanese_ruby.set_visible(False)
+                row.append(self.japanese_ruby)
+            elif code == "zh-CN":
+                self.chinese_pinyin = Gtk.Label(xalign=0, wrap=True, selectable=True)
+                self.chinese_pinyin.add_css_class("qt-pinyin")
+                self.chinese_pinyin.set_visible(False)
+                row.append(self.chinese_pinyin)
             list_box.append(row)
             self.rows[code] = (result, copy)
 
@@ -297,8 +321,7 @@ class TranslateApp(Gtk.Application):
         return False
 
     def _copy_result(self, _button, code):
-        label, _ = self.rows[code]
-        self.window.get_clipboard().set(label.get_text())
+        self.window.get_clipboard().set(self.translations[code])
 
     def _on_text_changed(self, entry):
         """Debounce typing and invalidate responses for older input."""
@@ -308,7 +331,11 @@ class TranslateApp(Gtk.Application):
             self.timer_id = 0
         text = entry.get_text().strip()
         self.send_button.set_sensitive(bool(text))
+        self.translations.clear()
+        self.japanese_ruby.set_visible(False)
+        self.chinese_pinyin.set_visible(False)
         for label, button in self.rows.values():
+            label.set_visible(True)
             label.set_text("Đang chờ…" if text else "—")
             button.set_sensitive(False)
         if text:
@@ -342,15 +369,53 @@ class TranslateApp(Gtk.Application):
             result, success = translate(text, code), True
         except RuntimeError as error:
             result, success = str(error), False
-        GLib.idle_add(self._show_result, code, request_id, result, success)
+        readings = None
+        romanization = None
+        if code == "ja" and success:
+            try:
+                readings = furigana_segments(result)
+            except Exception:
+                # A dictionary failure must not discard a valid translation.
+                readings = [(result, None)]
+        elif code == "zh-CN" and success:
+            try:
+                romanization = pinyin_line(result)
+            except Exception:
+                romanization = None
+        GLib.idle_add(self._show_result, code, request_id, result, success, readings, romanization)
 
-    def _show_result(self, code, request_id, result, success):
+    def _show_result(self, code, request_id, result, success, readings, romanization):
         """Ignore responses that arrive after the user has edited the query."""
         if request_id == self.request_id and self.window is not None:
             label, button = self.rows[code]
-            label.set_text(result)
+            if success:
+                self.translations[code] = result
+            if code == "ja" and success:
+                self._show_japanese_readings(readings)
+                label.set_visible(False)
+            else:
+                label.set_visible(True)
+                label.set_text(result)
+            if code == "zh-CN":
+                self.chinese_pinyin.set_text(romanization or "")
+                self.chinese_pinyin.set_visible(bool(success and romanization))
             button.set_sensitive(success)
         return GLib.SOURCE_REMOVE
+
+    def _show_japanese_readings(self, readings):
+        """Render each reading above its kanji-bearing token."""
+        while child := self.japanese_ruby.get_child_at_index(0):
+            self.japanese_ruby.remove(child)
+        for surface, reading in readings:
+            pair = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            top = Gtk.Label(label=reading or " ")
+            top.add_css_class("qt-ruby-reading")
+            pair.append(top)
+            base = Gtk.Label(label=surface)
+            base.add_css_class("qt-ruby-base")
+            pair.append(base)
+            self.japanese_ruby.insert(pair, -1)
+        self.japanese_ruby.set_visible(True)
 
 
 if __name__ == "__main__":

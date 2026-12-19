@@ -2,6 +2,9 @@
 """Install Sani for this GNOME user without changing Look's shortcut."""
 
 from pathlib import Path
+import shlex
+import subprocess
+import sys
 
 import gi
 
@@ -15,22 +18,36 @@ SHORTCUT = "<Ctrl><Alt>space"
 
 def main():
     """Install a user-local launcher and append one GNOME shortcut safely."""
-    source = Path(__file__).resolve().parent / "quick_translate.py"
+    project = Path(__file__).resolve().parent
+    source = project / "quick_translate.py"
+    venv = project / ".venv"
+    python = venv / "bin" / "python"
+    if not python.exists():
+        # Reuse the system PyGObject/GTK packages while isolating Janome.
+        subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", str(venv)], check=True)
+    if subprocess.run([str(python), "-c", "import janome, pypinyin"], capture_output=True).returncode:
+        subprocess.run(
+            [str(python), "-m", "pip", "install", "-r", str(project / "requirements.txt")],
+            check=True,
+        )
+
     bin_dir = Path.home() / ".local" / "bin"
     apps_dir = Path.home() / ".local" / "share" / "applications"
     bin_dir.mkdir(parents=True, exist_ok=True)
     apps_dir.mkdir(parents=True, exist_ok=True)
     launcher = bin_dir / "quick-translate"
     desktop = apps_dir / f"{APP_ID}.desktop"
+    launcher_content = f"#!/bin/sh\nexec {shlex.quote(str(python))} {shlex.quote(str(source))} \"$@\"\n"
 
-    # The existing installation uses this path. Refuse to replace another
-    # user's command if the name has since been taken by something else.
-    if launcher.exists() or launcher.is_symlink():
-        if not launcher.is_symlink() or launcher.resolve() != source:
+    # Migrate the earlier script symlink, but refuse to replace unrelated files.
+    if launcher.is_symlink():
+        if launcher.resolve() != source:
             raise SystemExit(f"Không ghi đè tệp đang có: {launcher}")
-    else:
-        launcher.symlink_to(source)
-    source.chmod(source.stat().st_mode | 0o111)
+        launcher.unlink()
+    elif launcher.exists() and launcher.read_text(encoding="utf-8") != launcher_content:
+        raise SystemExit(f"Không ghi đè tệp đang có: {launcher}")
+    launcher.write_text(launcher_content, encoding="utf-8")
+    launcher.chmod(0o755)
 
     desktop_content = (
         "[Desktop Entry]\n"
