@@ -17,7 +17,7 @@ SHORTCUT = "<Ctrl><Alt>space"
 
 
 def main():
-    """Install a user-local launcher and append one GNOME shortcut safely."""
+    """Install the launcher, login startup entry, and GNOME shortcut."""
     project = Path(__file__).resolve().parent
     source = project / "quick_translate.py"
     venv = project / ".venv"
@@ -88,7 +88,26 @@ def main():
     if KEY_PATH not in paths:
         media.set_strv("custom-keybindings", [*paths, KEY_PATH])
 
-    print(f"Đã cài Sani. Nhấn Ctrl+Alt+Space hoặc chạy {launcher}")
+    # Start the single-instance process hidden at the next desktop login.
+    autostart_dir = Path.home() / ".config" / "autostart"
+    autostart_dir.mkdir(parents=True, exist_ok=True)
+    autostart = autostart_dir / f"{APP_ID}.desktop"
+    autostart_content = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Sani\n"
+        "Comment=Khởi động Sani khi đăng nhập\n"
+        f"Exec={launcher} --background\n"
+        "Icon=accessories-dictionary\n"
+        "Terminal=false\n"
+        "OnlyShowIn=GNOME;\n"
+        "X-GNOME-Autostart-enabled=true\n"
+    )
+    if autostart.exists() and autostart.read_text(encoding="utf-8") != autostart_content:
+        raise SystemExit(f"Không ghi đè mục tự khởi động đã sửa: {autostart}")
+    autostart.write_text(autostart_content, encoding="utf-8")
+
+    print(f"Đã cài Sani và bật tự khởi động khi đăng nhập. Nhấn Ctrl+Alt+Space hoặc chạy {launcher}")
 
 
 if __name__ == "__main__":

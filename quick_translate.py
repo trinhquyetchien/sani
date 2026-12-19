@@ -2,17 +2,27 @@
 """Sani: a single-instance translation launcher for GNOME."""
 
 import json
+import os
+import subprocess
 import threading
 from pathlib import Path
 import urllib.error
 import urllib.parse
 import urllib.request
 
+# XWayland lets GNOME position this small launcher without a large invisible window.
+os.environ.setdefault("GDK_BACKEND", "x11,wayland")
+
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
+try:
+    gi.require_version("GdkX11", "4.0")
+    from gi.repository import GdkX11
+except (ImportError, ValueError):
+    GdkX11 = None
 
 from furigana import furigana_segments
 from pinyin import pinyin_line
@@ -75,7 +85,7 @@ class TranslateApp(Gtk.Application):
         )
         self.window = None
         self.entry = None
-        self.send_button = None
+        self.placeholder = None
         self.results_card = None
         self.footer = None
         self.rows = {}
@@ -93,7 +103,10 @@ class TranslateApp(Gtk.Application):
 
     def do_command_line(self, command_line):
         """Route a new process invocation to the existing GTK application."""
-        self.activate()
+        # The login launcher starts the process without opening its window.
+        # Later shortcut invocations still toggle the same running instance.
+        if not any(arg in (b"--background", "--background") for arg in command_line.get_arguments()):
+            self.activate()
         return 0
 
     def do_activate(self):
@@ -105,14 +118,16 @@ class TranslateApp(Gtk.Application):
         else:
             self.window.present()
         if self.window.get_visible():
+            GLib.timeout_add(60, self._position_window)
             self.entry.grab_focus()
-            self.entry.select_region(0, -1)
+            buffer = self.entry.get_buffer()
+            buffer.select_range(buffer.get_start_iter(), buffer.get_end_iter())
 
     def _build_window(self):
         """Create the launcher surface and four independently updated rows."""
         self.window = Gtk.ApplicationWindow(application=self)
         self.window.set_title("Sani")
-        self.window.set_default_size(760, 94)
+        self.window.set_default_size(800, 82)
         self.window.set_resizable(True)
         self.window.set_decorated(False)
         self.window.connect("close-request", self._hide_on_close)
@@ -121,86 +136,80 @@ class TranslateApp(Gtk.Application):
         css.load_from_data(b"""
             window { background: transparent; }
             .qt-root {
-                padding: 8px;
+                padding: 0 8px 8px;
                 background: transparent;
-                color: #edf2e4;
+                color: #f5f1fa;
             }
             .qt-search {
-                min-height: 62px;
+                min-height: 50px;
                 padding: 0 18px;
-                background: rgba(69, 82, 48, 0.72);
+                background: rgba(70, 58, 93, 0.72);
                 backdrop-filter: blur(16px);
-                border: 1px solid #91a476;
+                border: 1px solid #9686b3;
                 border-radius: 16px;
             }
-            .qt-search-icon { color: #d5e1c3; margin-right: 12px; }
+            .qt-search-icon { color: #d6cce7; margin-right: 12px; }
+            .qt-input-scroll, .qt-input-scroll > viewport,
             .qt-entry, .qt-entry:focus {
                 background: transparent;
                 border: none;
                 box-shadow: none;
                 outline: none;
-                color: #f4f5ed;
+            }
+            .qt-entry {
+                color: #f5f1fa;
                 font-size: 15px;
-                min-height: 54px;
-                padding: 0;
+                padding: 8px 0;
             }
-            .qt-send {
-                color: #f2f5e9;
-                background: #455230;
-                border: 1px solid #829365;
-                border-radius: 10px;
-                min-width: 40px;
-                min-height: 38px;
-            }
-            .qt-send:hover { background: #58683d; }
-            .qt-send.qt-pressed { background: #91a476; }
-            .qt-send:disabled { opacity: 0.45; }
-            .qt-send image { color: #fff4ee; }
+            .qt-placeholder { color: #beb2d1; font-size: 13px; }
             .qt-results {
                 margin-top: 14px;
-                background: rgba(69, 82, 48, 0.72);
+                background: rgba(70, 58, 93, 0.72);
                 backdrop-filter: blur(20px);
-                border: 1px solid #91a476;
+                border: 1px solid #9686b3;
                 border-radius: 16px;
             }
             .qt-section-header { padding: 14px 18px 8px; }
-            .qt-section-title { color: #e4edcf; font-weight: 700; font-size: 12px; }
+            .qt-section-title { color: #e9e1f3; font-weight: 700; font-size: 12px; }
             .qt-row {
                 padding: 12px 18px;
                 margin: 2px 8px;
                 border-radius: 11px;
-                background: rgba(83, 98, 59, 0.56);
+                background: rgba(90, 77, 115, 0.56);
                 backdrop-filter: blur(12px);
             }
             .qt-row:last-child { margin-bottom: 10px; }
             .qt-mark {
-                color: #edf2e4;
-                background: #53643b;
-                border: 1px solid #91a476;
+                color: #f5f1fa;
+                background: #5a4d73;
+                border: 1px solid #9686b3;
                 border-radius: 8px;
                 min-width: 32px;
                 min-height: 32px;
                 font-weight: 700;
                 font-size: 12px;
             }
-            .qt-language { color: #e4edcf; font-weight: 700; font-size: 13px; }
-            .qt-result { color: #f4f5ed; font-size: 14px; }
-            .qt-ruby-reading { color: #d5e1c3; font-size: 10px; }
-            .qt-ruby-base { color: #f4f5ed; font-size: 14px; }
-            .qt-pinyin { color: #d5e1c3; font-size: 12px; }
+            .qt-language { color: #e9e1f3; font-weight: 700; font-size: 13px; }
+            .qt-result { color: #f5f1fa; font-size: 14px; }
+            .qt-ruby-reading { color: #d6cce7; font-size: 10px; }
+            .qt-ruby-base { color: #f5f1fa; font-size: 14px; }
+            .qt-pinyin { color: #d6cce7; font-size: 12px; }
             .qt-copy {
-                color: #e8efdc;
+                color: #e9e1f3;
                 background: transparent;
-                border: 1px solid transparent;
-                border-radius: 8px;
-                min-width: 34px;
+                border: none;
+                box-shadow: none;
+                outline: none;
+                padding: 0;
+                min-width: 32px;
                 min-height: 32px;
             }
-            .qt-copy:hover { background: #66764b; border-color: #a1b47d; }
-            .qt-copy.qt-copied { background: #66764b; border-color: #a1b47d; }
+            .qt-copy:hover { background: transparent; opacity: 0.78; }
+            .qt-copy:focus, .qt-copy:active { background: transparent; box-shadow: none; }
+            .qt-copy.qt-copied { opacity: 0.55; }
             .qt-copy:disabled { opacity: 0.35; }
             .qt-footer { padding: 8px 4px 0; }
-            .qt-hint { color: #d5e1c3; font-size: 11px; }
+            .qt-hint { color: #d6cce7; font-size: 11px; }
         """)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -217,22 +226,32 @@ class TranslateApp(Gtk.Application):
         root.append(search)
         icon = Gtk.Image.new_from_icon_name("system-search-symbolic")
         icon.add_css_class("qt-search-icon")
+        icon.set_valign(Gtk.Align.CENTER)
         search.append(icon)
 
-        self.entry = Gtk.Entry()
-        self.entry.set_placeholder_text("Type to translate...")
+        input_overlay = Gtk.Overlay()
+        input_overlay.set_hexpand(True)
+        search.append(input_overlay)
+        input_scroll = Gtk.ScrolledWindow()
+        input_scroll.add_css_class("qt-input-scroll")
+        input_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        input_scroll.set_min_content_height(36)
+        input_scroll.set_max_content_height(140)
+        input_scroll.set_propagate_natural_height(True)
+        input_overlay.set_child(input_scroll)
+        self.entry = Gtk.TextView()
+        self.entry.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self.entry.set_hexpand(True)
         self.entry.add_css_class("qt-entry")
-        self.entry.connect("changed", self._on_text_changed)
-        self.entry.connect("activate", self._send_now)
-        search.append(self.entry)
-        self.send_button = Gtk.Button()
-        self.send_button.set_child(Gtk.Image.new_from_file(str(ASSETS / "send.svg")))
-        self.send_button.add_css_class("qt-send")
-        self.send_button.set_tooltip_text("Dịch ngay")
-        self.send_button.set_sensitive(False)
-        self.send_button.connect("clicked", self._send_now)
-        search.append(self.send_button)
+        self.entry.get_buffer().connect("changed", self._on_text_changed)
+        input_scroll.set_child(self.entry)
+        self.placeholder = Gtk.Label(label="Type to translate...", xalign=0)
+        self.placeholder.add_css_class("qt-placeholder")
+        self.placeholder.set_halign(Gtk.Align.FILL)
+        self.placeholder.set_valign(Gtk.Align.START)
+        self.placeholder.set_margin_top(9)
+        self.placeholder.set_can_target(False)
+        input_overlay.add_overlay(self.placeholder)
 
         results_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         results_card.add_css_class("qt-results")
@@ -336,17 +355,18 @@ class TranslateApp(Gtk.Application):
         button.remove_css_class("qt-copied")
         return GLib.SOURCE_REMOVE
 
-    def _on_text_changed(self, entry):
+    def _on_text_changed(self, buffer):
         """Debounce typing and invalidate responses for older input."""
         self.request_id += 1
         if self.timer_id:
             GLib.source_remove(self.timer_id)
             self.timer_id = 0
-        text = entry.get_text().strip()
-        self.send_button.set_sensitive(bool(text))
+        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False).strip()
+        self.placeholder.set_visible(buffer.get_char_count() == 0)
         self.results_card.set_visible(bool(text))
         self.footer.set_visible(bool(text))
-        self.window.set_default_size(760, 550 if text else 94)
+        self.window.set_default_size(800, 550 if text else 82)
+        GLib.timeout_add(60, self._position_window)
         self.translations.clear()
         self.japanese_ruby.set_visible(False)
         self.chinese_pinyin.set_visible(False)
@@ -357,21 +377,25 @@ class TranslateApp(Gtk.Application):
         if text:
             self.timer_id = GLib.timeout_add(DEBOUNCE_MS, self._start_translation, text, self.request_id)
 
-    def _send_now(self, _widget):
-        """Translate immediately when the send button or Enter is pressed."""
-        text = self.entry.get_text().strip()
-        if not text:
-            return
-        if self.timer_id:
-            GLib.source_remove(self.timer_id)
-            self.timer_id = 0
-        self.request_id += 1
-        self.send_button.add_css_class("qt-pressed")
-        GLib.timeout_add(300, self._restore_send_button)
-        self._start_translation(text, self.request_id)
-
-    def _restore_send_button(self):
-        self.send_button.remove_css_class("qt-pressed")
+    def _position_window(self):
+        """Keep the input near Look's upper-screen position on GNOME XWayland."""
+        surface = self.window.get_surface() if self.window else None
+        if GdkX11 and surface and isinstance(surface, GdkX11.X11Surface):
+            monitor = Gdk.Display.get_default().get_monitor_at_surface(surface)
+            if monitor:
+                bounds = monitor.get_geometry()
+                x = bounds.x + (bounds.width - self.window.get_width()) // 2
+                y = bounds.y + int(bounds.height * 0.18)
+                try:
+                    subprocess.run(
+                        ["xdotool", "windowmove", str(surface.get_xid()), str(x), str(y)],
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=1,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
         return GLib.SOURCE_REMOVE
 
     def _start_translation(self, text, request_id):
