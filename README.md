@@ -2,6 +2,12 @@
 
 Sani là ứng dụng dịch nhanh cho **GNOME trên Linux**. Gọi cửa sổ bằng `Ctrl+Alt+Space`, nhập văn bản và xem đồng thời bản dịch sang tiếng Nhật, Anh, Trung giản thể và Việt ngay bên dưới. Giao diện lấy cảm hứng từ cách trình bày gọn của Look; Sani chạy độc lập và giữ nguyên phím `Alt+Space` của Look.
 
+## Ảnh chụp màn hình
+
+![](assets/20261219-124242.png)
+
+<!-- Thay tệp assets/screenshot.png bằng ảnh chụp màn hình của bạn -->
+
 ## Tính năng
 
 - Tự nhận diện ngôn ngữ đầu vào và dịch sang bốn ngôn ngữ.

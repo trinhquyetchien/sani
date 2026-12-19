@@ -141,11 +141,15 @@ class WrapLayout(Gtk.LayoutManager):
                 nat_w += c_nat
             return min_w, nat_w, -1, -1
 
-        rows = self._layout_rows(widget, for_size)
+        effective_width = for_size
+        if widget.get_width() > 0 and (effective_width <= 0 or effective_width < widget.get_width()):
+            effective_width = widget.get_width()
+        rows = self._layout_rows(widget, effective_width)
         total_h = sum(h for _, h in rows)
         if len(rows) > 1:
             total_h += self.spacing_y * (len(rows) - 1)
-        return total_h, total_h, -1, -1
+        min_h = max((h for _, h in rows), default=0)
+        return min_h, total_h, -1, -1
 
     def do_allocate(self, widget, width, _height, _baseline):
         rows = self._layout_rows(widget, width)
@@ -240,17 +244,17 @@ class TranslateApp(Gtk.Application):
             .qt-root {
                 padding: 0 8px 8px;
                 background: transparent;
-                color: #f5f1fa;
+                color: #f5efe9;
             }
             .qt-search {
-                min-height: 50px;
-                padding: 6px 18px;
-                background: rgba(70, 58, 93, 0.72);
+                min-height: 44px;
+                padding: 4px 16px;
+                background: rgba(54, 40, 32, 0.78);
                 backdrop-filter: blur(16px);
-                border: 1px solid #9686b3;
+                border: 1px solid #8c725f;
                 border-radius: 16px;
             }
-            .qt-search-icon { color: #d6cce7; margin-right: 12px; }
+            .qt-search-icon { color: #e8ddd2; margin-right: 12px; }
             .qt-input-scroll, .qt-input-scroll > viewport,
             .qt-entry, .qt-entry:focus {
                 background: transparent;
@@ -259,46 +263,46 @@ class TranslateApp(Gtk.Application):
                 outline: none;
             }
             .qt-entry {
-                color: #f5f1fa;
-                font-size: 17px;
+                color: #f5efe9;
+                font-size: 16px;
                 padding: 0;
             }
-            .qt-placeholder { color: #beb2d1; font-size: 17px; }
+            .qt-placeholder { color: #b8a896; font-size: 16px; }
             .qt-results {
                 margin-top: 14px;
-                background: rgba(70, 58, 93, 0.72);
+                background: rgba(54, 40, 32, 0.78);
                 backdrop-filter: blur(20px);
-                border: 1px solid #9686b3;
+                border: 1px solid #8c725f;
                 border-radius: 16px;
             }
             .qt-section-header { padding: 14px 18px 8px; }
-            .qt-section-title { color: #e9e1f3; font-weight: 700; font-size: 12px; }
+            .qt-section-title { color: #e8ddd2; font-weight: 700; font-size: 12px; }
             .qt-row {
                 padding: 12px 18px;
                 margin: 2px 8px;
                 border-radius: 11px;
-                background: rgba(90, 77, 115, 0.56);
+                background: rgba(74, 56, 45, 0.62);
                 backdrop-filter: blur(12px);
             }
             .qt-row:last-child { margin-bottom: 10px; }
             .qt-mark {
-                color: #f5f1fa;
-                background: #5a4d73;
-                border: 1px solid #9686b3;
+                color: #f5efe9;
+                background: #4a382d;
+                border: 1px solid #8c725f;
                 border-radius: 8px;
                 min-width: 32px;
                 min-height: 32px;
                 font-weight: 700;
                 font-size: 12px;
             }
-            .qt-language { color: #e9e1f3; font-weight: 700; font-size: 13px; }
-            .qt-result { color: #f5f1fa; font-size: 14px; }
+            .qt-language { color: #e8ddd2; font-weight: 700; font-size: 13px; }
+            .qt-result { color: #f5efe9; font-size: 14px; }
             .qt-ruby { padding: 0; margin: 0; }
-            .qt-ruby-reading { color: #d6cce7; font-size: 9px; padding: 0; margin: 0; }
-            .qt-ruby-base { color: #f5f1fa; font-size: 14px; padding: 0; margin: 0; }
-            .qt-pinyin { color: #d6cce7; font-size: 12px; }
+            .qt-ruby-reading { color: #cbbcab; font-size: 9px; padding: 0; margin: 0; }
+            .qt-ruby-base { color: #f5efe9; font-size: 14px; padding: 0; margin: 0; }
+            .qt-pinyin { color: #cbbcab; font-size: 12px; }
             .qt-copy {
-                color: #e9e1f3;
+                color: #e8ddd2;
                 background: transparent;
                 border: none;
                 box-shadow: none;
@@ -312,7 +316,7 @@ class TranslateApp(Gtk.Application):
             .qt-copy.qt-copied { opacity: 0.55; }
             .qt-copy:disabled { opacity: 0.35; }
             .qt-footer { padding: 8px 4px 0; }
-            .qt-hint { color: #d6cce7; font-size: 11px; }
+            .qt-hint { color: #cbbcab; font-size: 11px; }
         """)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -328,7 +332,8 @@ class TranslateApp(Gtk.Application):
         # Only wrap non-text chrome in WindowHandle so dragging on translation
         # labels selects text instead of moving the launcher window.
         search_handle = Gtk.WindowHandle()
-        icon = Gtk.Image.new_from_icon_name("system-search-symbolic")
+        icon = Gtk.Image.new_from_file(str(ASSETS / "translate.svg"))
+        icon.set_pixel_size(19)
         icon.add_css_class("qt-search-icon")
         icon.set_valign(Gtk.Align.CENTER)
         search_handle.set_child(icon)
@@ -414,6 +419,7 @@ class TranslateApp(Gtk.Application):
                 self.japanese_ruby = RubyWrapBox(spacing_x=0, spacing_y=4)
                 self.japanese_ruby.add_css_class("qt-ruby")
                 self.japanese_ruby.set_halign(Gtk.Align.FILL)
+                self.japanese_ruby.set_valign(Gtk.Align.START)
                 self.japanese_ruby.set_visible(False)
                 row.append(self.japanese_ruby)
             elif code == "zh-CN":
@@ -580,6 +586,7 @@ class TranslateApp(Gtk.Application):
             pair.append(base)
             self.japanese_ruby.append(pair)
         self.japanese_ruby.set_visible(True)
+        self.japanese_ruby.queue_resize()
 
 
 if __name__ == "__main__":
