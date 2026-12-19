@@ -28,6 +28,20 @@ Sani là ứng dụng dịch nhanh cho **GNOME trên Linux**. Gọi cửa sổ b
 
 ## Cài đặt
 
+### Bản phát hành Linux
+
+Tải `sani-linux.tar.gz` từ [GitHub Releases](https://github.com/trinhquyetchien/sani/releases/latest), giải nén rồi chạy:
+
+```bash
+tar -xzf sani-linux.tar.gz
+cd sani-linux
+./install.sh
+```
+
+Đây là gói mã nguồn kèm trình cài đặt, không phải binary độc lập. Trình cài đặt sẽ báo và hướng dẫn cài các gói hệ thống còn thiếu. Ollama và model dịch cần được cài riêng nếu chọn provider Ollama.
+
+### Cài từ mã nguồn
+
 ```bash
 git clone https://github.com/trinhquyetchien/sani.git
 cd sani
@@ -37,6 +51,8 @@ cd sani
 `install.sh` kiểm tra các gói hệ thống và chạy trình cài đặt Python. Nếu thiếu gói, script in lệnh cài tương ứng cho Ubuntu/Debian. Trình cài đặt tạo `.venv` trong thư mục dự án, cài Janome và pypinyin từ `requirements.txt`, tạo lối chạy `~/.local/bin/quick-translate`, tạo mục ứng dụng **Sani**, thêm `Ctrl+Alt+Space` vào danh sách phím tắt GNOME và tạo mục tự khởi động trong `~/.config/autostart/`. Sani chạy ẩn sau khi đăng nhập; nhấn phím tắt để mở ô nhập. Có thể chạy lại trình cài đặt sau khi cập nhật mã nguồn. Nó từ chối ghi đè lối chạy, mục ứng dụng hoặc mục tự khởi động đã bị thay bằng nội dung khác.
 
 Trên máy đã cài Sani, cập nhật bằng `git pull`, chạy lại `./install.sh`, rồi thoát Sani bằng `Ctrl+Q` và mở lại. Nếu mã mới chỉ nằm trên máy khác, cần push lên GitHub trước khi laptop có thể pull về.
+
+GitHub Actions chạy tests khi push lên `main` hoặc mở pull request. Push tag có dạng `v*` sẽ chạy kiểm tra và tạo GitHub Release kèm gói Linux.
 
 Chạy trực tiếp khi cần kiểm tra:
 

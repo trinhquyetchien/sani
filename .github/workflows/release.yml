@@ -1,0 +1,41 @@
+name: Linux Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GTK and Python environment dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gir1.2-gtk-4.0 python3-gi python3-venv
+      - name: Install Python dependencies
+        run: |
+          python3 -m venv --system-site-packages .venv
+          .venv/bin/python -m pip install -r requirements.txt
+      - name: Run tests
+        run: .venv/bin/python -m unittest discover -s tests
+      - name: Package Linux installer
+        run: |
+          mkdir -p dist/sani-linux/assets
+          cp README.md install.sh install.py quick_translate.py furigana.py pinyin.py requirements.txt dist/sani-linux/
+          cp -R assets/. dist/sani-linux/assets/
+          tar -C dist -czf dist/sani-linux.tar.gz sani-linux
+          sha256sum dist/sani-linux.tar.gz > dist/sani-linux.tar.gz.sha256
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/sani-linux.tar.gz \
+            dist/sani-linux.tar.gz.sha256 \
+            --title "Sani $GITHUB_REF_NAME" \
+            --generate-notes

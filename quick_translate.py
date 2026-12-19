@@ -363,8 +363,7 @@ class WrapLayout(Gtk.LayoutManager):
         total_h = sum(h for _, h in rows)
         if len(rows) > 1:
             total_h += self.spacing_y * (len(rows) - 1)
-        min_h = max((h for _, h in rows), default=0)
-        return min_h, total_h, -1, -1
+        return total_h, total_h, -1, -1
 
     def do_allocate(self, widget, width, _height, _baseline):
         rows = self._layout_rows(widget, width)
