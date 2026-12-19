@@ -1,11 +1,10 @@
 # Sani
 
-Sani là ứng dụng dịch nhanh cho **GNOME trên Linux**. Gọi cửa sổ bằng `Ctrl+Alt+Space`, nhập văn bản và xem đồng thời bản dịch sang tiếng Nhật, Anh, Trung giản thể, Hàn và Việt ngay bên dưới. Giao diện lấy cảm hứng từ cách trình bày gọn của Look; Sani chạy độc lập và giữ nguyên phím `Alt+Space` của Look.
+Sani là ứng dụng dịch nhanh cho **GNOME trên Linux**. Gọi cửa sổ bằng `Ctrl+Alt+Space`, nhập văn bản và xem đồng thời bản dịch sang tiếng Nhật, Anh, Trung giản thể, Hàn và Việt ngay bên dưới.
 
 ## Ảnh chụp màn hình
 
-![](assets/20261219-124242.png)
-
+![demo image](assets/20261219-143819.png)
 <!-- Thay tệp assets/screenshot.png bằng ảnh chụp màn hình của bạn -->
 
 ## Tính năng
@@ -110,4 +109,4 @@ Chạy kiểm tra:
 
 ## Gỡ cài đặt
 
-Thoát Sani bằng `Ctrl+Q`, rồi xóa mục phím tắt **Sani** trong **Settings → Keyboard → Keyboard Shortcuts → Custom Shortcuts**. Xóa `~/.config/autostart/com.trinhquyetchien.QuickTranslate.desktop`, lối chạy `~/.local/bin/quick-translate` và mục ứng dụng `~/.local/share/applications/com.trinhquyetchien.QuickTranslate.desktop` nếu không còn dùng. Các bước này không ảnh hưởng tới Look.
+Thoát Sani bằng `Ctrl+Q`, rồi xóa mục phím tắt **Sani** trong **Settings → Keyboard → Keyboard Shortcuts → Custom Shortcuts**. Xóa `~/.config/autostart/com.trinhquyetchien.QuickTranslate.desktop`, lối chạy `~/.local/bin/quick-translate` và mục ứng dụng `~/.local/share/applications/com.trinhquyetchien.QuickTranslate.desktop` nếu không còn dùng. Các bước này chỉ xóa cấu hình của Sani.
